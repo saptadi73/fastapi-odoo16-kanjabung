@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+import httpx
 from pydantic import ValidationError
 from config.odooconnect import Settings
 from src.utils.odoo_rpc import odoo_http_call_controller
@@ -7,7 +8,13 @@ from src.models.balance_sheet import (
     BalanceSheetRequest, 
     BalanceSheetResponse, 
     CompanyRequest,
-    CombinedAnalyticResponse
+    CombinedAnalyticResponse,
+    FinancialCombinedRequest,
+    MultiCompanyRequest,
+    EliminationRequest,
+    AccountsListRequest,
+    AccountsListResponse
+    , CompaniesListResponse
 )
 
 router = APIRouter(
@@ -61,6 +68,81 @@ async def get_balance_sheet_by_company(body: BalanceSheetRequest):
         raise HTTPException(status_code=502, detail="Controller returned non-dict payload")
     try:
         return BalanceSheetResponse(**data)
+    except ValidationError as ve:
+        raise HTTPException(status_code=502, detail=f"Schema mismatch: {ve}")
+
+@router.get("/companies", response_model=CompaniesListResponse)
+async def get_companies():
+    config = Settings()
+    try:
+        async with httpx.AsyncClient(base_url=config.OURL, follow_redirects=True) as client:
+            auth_payload = {
+                "jsonrpc": "2.0",
+                "params": {
+                    "db": config.ODATABASE,
+                    "login": config.OUSERNAME,
+                    "password": config.OPASSWORD,
+                },
+            }
+            auth_resp = await client.post("/web/session/authenticate", json=auth_payload)
+            auth_resp.raise_for_status()
+            auth_json = auth_resp.json()
+            if "result" not in auth_json:
+                raise HTTPException(status_code=502, detail="Authentication failed")
+            ctrl_resp = await client.get("/api/balance_sheet/companies")
+            ctrl_resp.raise_for_status()
+            raw = ctrl_resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Odoo request failed: {e}")
+
+    data = raw.get("result") if isinstance(raw, dict) and "result" in raw else raw
+    if isinstance(data, dict) and data.get("status") == "error":
+        msg = data.get("message") or "Odoo controller returned error"
+        raise HTTPException(status_code=400, detail=msg)
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Unexpected payload from Odoo")
+    companies = data.get("companies", [])
+    try:
+        return CompaniesListResponse(status=data.get("status", "success"), companies=companies)
+    except ValidationError as ve:
+        raise HTTPException(status_code=502, detail=f"Schema mismatch: {ve}")
+
+@router.post("/accounts/list", response_model=AccountsListResponse)
+async def get_accounts_list(body: AccountsListRequest):
+    config = Settings()
+    # Build payload per new controller: optional company_id, search, limit
+    payload = {
+        "company_id": body.company_id,
+        "search": body.search,
+        "limit": body.limit,
+    }
+    try:
+        resp = await odoo_http_call_controller(
+            base_url=config.OURL,
+            db=config.ODATABASE,
+            login=config.OUSERNAME,
+            password=config.OPASSWORD,
+            route_path="/api/accounts/list",
+            json_body={"params": payload},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Odoo request failed: {e}")
+
+    data = resp.get("result") if isinstance(resp, dict) and "result" in resp else resp
+    if isinstance(data, dict) and data.get("status") == "error":
+        msg = data.get("message") or "Odoo controller returned error"
+        raise HTTPException(status_code=400, detail=msg)
+    # Ensure required top-level keys exist; adapt shape if Odoo returns raw list
+    if isinstance(data, list):
+        # Odoo returned just a list of accounts
+        try:
+            return AccountsListResponse(status="success", total=len(data), accounts=data, company=None)
+        except ValidationError as ve:
+            raise HTTPException(status_code=502, detail=f"Schema mismatch: {ve}")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Unexpected payload type from Odoo")
+    try:
+        return AccountsListResponse(status=data.get("status","success"), total=data.get("total", len(data.get("accounts", []))), accounts=data.get("accounts", []), company=data.get("company"))
     except ValidationError as ve:
         raise HTTPException(status_code=502, detail=f"Schema mismatch: {ve}")
 
@@ -274,11 +356,14 @@ async def filter_options(body: CompanyRequest):
 @router.post("/combined/by_company/analytic")
 async def get_balance_sheet_combined_analytic(body: BalanceSheetFilterCombined):
     config = Settings()
+    # Normalize analytic account ids (support single or list)
+    single_id = getattr(body, "analytic_account_id", None)
+    ids = body.analytic_account_ids or ([] if single_id is None else [single_id])
     payload = {
         "company_id": body.company_id,
         "date_from": body.date_from,
         "date_to": body.date_to,
-        "analytic_account_id": body.analytic_account_id,
+        "analytic_account_ids": ids,
     }
     try:
         resp = await odoo_http_call_controller(
@@ -305,6 +390,92 @@ async def get_balance_sheet_combined_analytic(body: BalanceSheetFilterCombined):
         return CombinedAnalyticResponse(**data)
     except ValidationError as ve:
         raise HTTPException(status_code=502, detail=f"Schema mismatch: {ve}")
+
+@router.post("/financial/combined")
+async def financial_report_combined(body: FinancialCombinedRequest):
+    config = Settings()
+    payload = {
+        "company_id": body.company_id,
+        "date_from": body.date_from,
+        "date_to": body.date_to,
+    }
+    try:
+        resp = await odoo_http_call_controller(
+            base_url=config.OURL,
+            db=config.ODATABASE,
+            login=config.OUSERNAME,
+            password=config.OPASSWORD,
+            route_path="/api/financial/combined",
+            json_body={"params": payload},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Odoo request failed: {e}")
+    
+    data = resp.get("result") if isinstance(resp, dict) and "result" in resp else resp
+    
+    if isinstance(data, dict) and data.get("status") == "error":
+        msg = data.get("message") or "Odoo controller returned error"
+        raise HTTPException(status_code=400, detail=msg)
+    
+    return data
+
+@router.post("/financial/combined_multi_company")
+async def financial_report_combined_multi_company(body: MultiCompanyRequest):
+    config = Settings()
+    payload = {
+        "company_ids": body.company_ids,
+        "date_from": body.date_from,
+        "date_to": body.date_to,
+    }
+    try:
+        resp = await odoo_http_call_controller(
+            base_url=config.OURL,
+            db=config.ODATABASE,
+            login=config.OUSERNAME,
+            password=config.OPASSWORD,
+            route_path="/api/financial/combined_multi_company",
+            json_body={"params": payload},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Odoo request failed: {e}")
+    
+    data = resp.get("result") if isinstance(resp, dict) and "result" in resp else resp
+    
+    if isinstance(data, dict) and data.get("status") == "error":
+        msg = data.get("message") or "Odoo controller returned error"
+        raise HTTPException(status_code=400, detail=msg)
+    
+    return data
+
+@router.post("/financial/with_elimination")
+async def financial_report_with_elimination(body: EliminationRequest):
+    config = Settings()
+    payload = {
+        "company_ids": body.company_ids,
+        "date_from": body.date_from,
+        "date_to": body.date_to,
+        "elimination_account_codes": body.elimination_account_codes,
+        "elimination_account_ids": body.elimination_account_ids,
+    }
+    try:
+        resp = await odoo_http_call_controller(
+            base_url=config.OURL,
+            db=config.ODATABASE,
+            login=config.OUSERNAME,
+            password=config.OPASSWORD,
+            route_path="/api/financial/with_elimination",
+            json_body={"params": payload},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Odoo request failed: {e}")
+    
+    data = resp.get("result") if isinstance(resp, dict) and "result" in resp else resp
+    
+    if isinstance(data, dict) and data.get("status") == "error":
+        msg = data.get("message") or "Odoo controller returned error"
+        raise HTTPException(status_code=400, detail=msg)
+    
+    return data
 
 
 

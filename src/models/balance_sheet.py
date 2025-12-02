@@ -18,10 +18,57 @@ class BalanceSheetFilterCombined(BaseModel):
     date_from: Optional[str] = None
     date_to: Optional[str] = None
     company_id: int
-    analytic_account_id: int
+    # Compatibility: accept single or multiple analytic accounts
+    analytic_account_ids: Optional[List[int]] = None
 
 class CompanyRequest(BaseModel):
     company_id: int
+
+
+class FinancialCombinedRequest(BaseModel):
+    company_id: int
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+
+
+class MultiCompanyRequest(BaseModel):
+    company_ids: List[int]
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+
+
+class EliminationRequest(BaseModel):
+    company_ids: List[int]
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    elimination_account_codes: Optional[List[str]] = None
+    elimination_account_ids: Optional[List[int]] = None
+
+class AccountsListRequest(BaseModel):
+    company_id: Optional[int] = None
+    search: Optional[str] = None
+    limit: Optional[int] = 200
+
+class AccountItem(BaseModel):
+    id: int
+    code: Optional[str] = None
+    name: str
+    type: Optional[str] = None
+    type_label: Optional[str] = None
+
+class AccountsListResponse(BaseModel):
+    status: str
+    company: Optional[Dict[str, Any]] = None  # use dict to avoid forward reference issues
+    total: int
+    accounts: List[AccountItem]
+
+class CompanyInfo(BaseModel):
+    id: int
+    name: str
+
+class CompaniesListResponse(BaseModel):
+    status: str
+    companies: List[CompanyInfo]
 
 
 class BalanceSheetAccountLine(BaseModel):
@@ -191,8 +238,11 @@ class CombinedSummary(BaseModel):
 class AnalyticFilters(BaseModel):
     date_from: str
     date_to: str
-    analytic_account_id: int
-    analytic_account_name: str
+    # Support single or multiple analytic accounts in response
+    analytic_account_id: Optional[int] = None
+    analytic_account_name: Optional[str] = None
+    analytic_account_ids: Optional[List[int]] = None
+    analytic_account_names: Optional[List[str]] = None
 
 
 class CombinedAnalyticResponse(BaseModel):

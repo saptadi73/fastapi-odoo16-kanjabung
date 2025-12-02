@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     OURL: str = "http://localhost:8069"
-    ODATABASE: str = "kanjabung"
+    ODATABASE: str = "konsolidasi"
     OUSERNAME: str = "admin"
     OPASSWORD: str = "admin"
     ENDPOINT: str = ""
